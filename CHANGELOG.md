@@ -3,7 +3,7 @@
 Each version of anvilbook ships the app and the `AnvilbookExport` addon together. "In game" lists
 what changed in the addon, for the CurseForge file notes. "App" lists the rest.
 
-## [0.9.0] - 2026-12-10
+## [0.9.1] - 2026-12-10
 
 ### In game
 
@@ -21,6 +21,8 @@ what changed in the addon, for the CurseForge file notes. "App" lists the rest.
 - The configured web port falls forward to the next free local port when occupied.
 - Added strict TSM contract tests, Windows path fixes, architecture/update docs, and third-party
   attribution.
+- Saving the TSM region now downloads prices immediately; an unconfigured running app notices a
+  newly selected region within ten seconds even if the page is closed during setup.
 
 ## [0.8.1] - 2026-11-11
 

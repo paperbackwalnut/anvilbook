@@ -593,6 +593,10 @@ async function loadSettings() {
       }
       await api('/api/settings', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(out)});
       Object.assign(s, out);
+      if (out.tsm_region || out.tsm_realm) {
+        msg.textContent = ' Saved. Updating TSM prices…';
+        await api('/api/tsm/refresh', {method: 'POST'});
+      }
       msg.textContent = ' Saved.';
       loadCrafts();
     } catch (err) {

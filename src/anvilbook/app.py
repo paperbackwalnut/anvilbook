@@ -91,7 +91,9 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
                                             float(settings['tsm_timeout_seconds']))
                 except Exception:
                     log.exception('TSM refresh failed')
-            await asyncio.sleep(max(60, int(settings['tsm_check_minutes']) * 60))
+            # Before setup, recheck settings quickly so selecting a region does not
+            # inherit a full refresh interval from the unconfigured state.
+            await asyncio.sleep(10 if not region else max(60, int(settings['tsm_check_minutes']) * 60))
 
     def seed_savedvariables() -> None:
         """Take the path from the config file. Searching the disk needs a person to ask."""
