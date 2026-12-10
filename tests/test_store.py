@@ -64,3 +64,14 @@ def test_settings(store):
     assert store.settings()['skills'] == DEFAULT_SETTINGS['skills']
     with pytest.raises(KeyError):
         store.save_settings({'bogus': 1})
+
+
+def test_tsm_snapshots_join_realm_prices_to_region_demand(store):
+    realm = [(2318, 1000, 'Light Leather', 120, 100, 110, 130)]
+    region = [(2318, 900, 'Light Leather', 125, 128, 118, .42, 150.5)]
+    assert store.add_tsm_snapshot('realm', realm, 1000, 'r1', 'realm-url') == 1
+    assert store.add_tsm_snapshot('region', region, 900, 'g1', 'region-url') == 1
+    row = store.tsm_prices()[2318]
+    assert (row['min_price'], row['market_value'], row['sold_per_day'], row['available']) == (100, 120, 150.5, None)
+    store.save_settings({'tsm_region': 'us'})
+    assert store.effective_prices()[2318]['source'] == 'tsm_realm'

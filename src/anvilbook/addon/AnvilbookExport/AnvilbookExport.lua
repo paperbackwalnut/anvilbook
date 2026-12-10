@@ -294,9 +294,20 @@ local function recordBags()
   end
   local char = character()
   char.bags = bags
+  if GetMoney then
+    char.gold = GetMoney()
+  end
   char.bagsUpdated = time()
   -- Bags change while playing, which is what "last played" means.
   char.updated = char.bagsUpdated
+end
+
+local function recordMoney()
+  if GetMoney then
+    local char = character()
+    char.gold = GetMoney()
+    char.updated = time()
+  end
 end
 
 local function recordDisenchant()
@@ -366,8 +377,10 @@ frame:SetScript("OnEvent", function(_, event, ...)
     end
     return
   end
-  if event == "LOOT_OPENED" or event == "BAG_UPDATE_DELAYED" then
-    local ok, err = pcall(event == "LOOT_OPENED" and recordDisenchant or recordBags)
+  if event == "LOOT_OPENED" or event == "BAG_UPDATE_DELAYED" or event == "PLAYER_MONEY" then
+    local handler = event == "LOOT_OPENED" and recordDisenchant
+                    or event == "PLAYER_MONEY" and recordMoney or recordBags
+    local ok, err = pcall(handler)
     if not ok then
       geterrorhandler()(err)
     end
@@ -378,6 +391,6 @@ end)
 frame:RegisterEvent("TRADE_SKILL_SHOW")
 -- Registering an event this client does not know raises an error.
 for _, event in ipairs({"TRADE_SKILL_UPDATE", "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_DATA_SOURCE_CHANGED",
-                        "UNIT_SPELLCAST_SENT", "LOOT_OPENED", "BAG_UPDATE_DELAYED"}) do
+                        "UNIT_SPELLCAST_SENT", "LOOT_OPENED", "BAG_UPDATE_DELAYED", "PLAYER_MONEY"}) do
   pcall(frame.RegisterEvent, frame, event)
 end

@@ -61,7 +61,7 @@ class CraftRow:
     casts: float | None
     per_cast: float | None
     per_hour: float | None
-    listed: int
+    listed: int | None
     path: str
     cheapest_profit: float | None
     cheapest_casts: float | None
@@ -73,6 +73,11 @@ class CraftRow:
     estimated: bool = False
     learned_from: str | None = None
     pattern: int | None = None
+    price_source: str | None = None
+    price_updated_at: int | None = None
+    sold_per_day: float | None = None
+    sale_rate: float | None = None
+    capital_required: float | None = None
 
 
 def color(rank: int, recipe: dict) -> str | None:
@@ -164,7 +169,9 @@ class Calculator:
             item, price = self.items.get(item_id), self.prices.get(item_id)
             if not item or (item.get('requiredLevel') or 0) > self.s.max_use_level:
                 continue
-            if not show_all and price['available'] < self.s.min_listed:
+            # TSM publishes prices and demand, but not listing counts.  A listing-count
+            # filter therefore applies only when the source actually supplies the field.
+            if not show_all and price.get('available') is not None and price['available'] < self.s.min_listed:
                 continue
             for recipe in item.get('createdBy') or []:
                 if not self.can_craft(item_id, recipe):
@@ -176,7 +183,7 @@ class Calculator:
                 opts = self.recipe_options(recipe, 0, item_id)
                 if not opts and not show_all:
                     continue
-                listed = price['available'] if price else 0
+                listed = price.get('available') if price else 0
                 difficulty = recipe.get('difficulty')
                 if not difficulty and recipe.get('unlearned'):
                     difficulty = color(self.s.skills.get(recipe.get('category') or '', 0), recipe)
@@ -185,7 +192,11 @@ class Calculator:
                               difficulty=difficulty, de_value=de_value,
                               exit='disenchant' if de_value > sale else 'sell', learned=not recipe.get('unlearned'),
                               estimated=bool(recipe.get('estimated')), learned_from=recipe.get('source'),
-                              pattern=recipe.get('pattern'))
+                              pattern=recipe.get('pattern'),
+                              price_source=(price or {}).get('source'),
+                              price_updated_at=(price or {}).get('updated_at'),
+                              sold_per_day=(price or {}).get('sold_per_day'),
+                              sale_rate=(price or {}).get('sale_rate'))
                 if not opts:
                     # A reagent with no AH or vendor price leaves the cost unknown.
                     out.append(CraftRow(cost=None, profit=None, casts=None, per_cast=None, per_hour=None,
@@ -200,7 +211,7 @@ class Calculator:
                 out.append(CraftRow(cost=cost, profit=revenue - cost, casts=casts, per_cast=per_cast,
                                     per_hour=per_cast * 3600 / self.s.cast_seconds, path=path,
                                     cheapest_profit=revenue - cheap_cost, cheapest_casts=cheap_casts,
-                                    cheapest_path=cheap_path, **common))
+                                    cheapest_path=cheap_path, capital_required=cost, **common))
         # The item id breaks ties, so the Lua port in the addon sorts the same way.
         out.sort(key=lambda r: (r.per_hour is None, -(r.per_hour or 0), r.item_id))
         return out

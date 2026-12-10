@@ -10,9 +10,9 @@
 
 A local auction house and crafting ledger for **WoW Forever (Classic beta)**.
 
-It reads the prices that the [Auctionator](https://www.curseforge.com/wow/addons/auctionator)
-addon saves, keeps every scan as history, and tells you what is worth crafting with the
-recipes your characters actually know.
+It automatically downloads [TSM's public WoW Forever prices](https://tradeskillmaster.com/public-data),
+caches every snapshot, and tells you what is worth crafting with the recipes your characters
+actually know. Auctionator scans remain an optional secondary source for local listing counts.
 
 Everything runs on your own computer. Nothing is uploaded unless you turn on sharing.
 
@@ -32,13 +32,15 @@ Everything runs on your own computer. Nothing is uploaded unless you turn on sha
 - **Sell-through**: what sold between 2 scans, which shows real demand.
 - **Disenchanting**: values a crafted item by its disenchant materials as well as its sale
   price, and learns the real yields from the disenchants you do.
+- **Arbitrage**: purchase-to-disenchant and purchase-to-vendor opportunities, with required
+  capital, expected return, source, freshness, and regional estimated sales volume where available.
 - **In game**: the same views in a game window, a shopping list beside the auction house, and
   lines on item tooltips. See [In game](#in-game).
 
 ## Install
 
-You need [Auctionator](https://www.curseforge.com/wow/addons/auctionator) in game. anvilbook's own
-addon, `AnvilbookExport`, ships inside the app, which installs it for you at first run. It is
+Auctionator is optional. anvilbook's own addon, `AnvilbookExport`, ships inside the app and records
+Forever recipes, skills, bags, gold, and measured disenchant yields. It is
 also on CurseForge as [Anvilbook Export](https://www.curseforge.com/wow/addons/anvilbook-export).
 
 **Windows:** download `anvilbook.exe` from the
@@ -61,7 +63,8 @@ uv run anvilbook
 
 ## First run
 
-1. Point anvilbook at your game. Paste the path to `Auctionator.lua`, or press **Look for my game
+1. Point anvilbook at your game. Paste the path to the account's `SavedVariables` folder or
+   `Auctionator.lua`, or press **Look for my game
    folder** and pick one of the results. It only searches your disk when you press that button,
    and it never sends anything anywhere.
 
@@ -71,17 +74,17 @@ uv run anvilbook
    World of Warcraft\_classic_beta_\WTF\Account\<your id>\SavedVariables\Auctionator.lua
    ```
 
-   Not the one inside `Interface\AddOns\Auctionator\`, which is Auctionator's own code. If the
-   file is missing, Auctionator has not saved yet: log in, type `/reload`, and it appears. You can
-   also point anvilbook at the `SavedVariables` folder itself.
+   Not the one inside `Interface\AddOns\Auctionator\`, which is Auctionator's own code. The file
+   may be missing; the `SavedVariables` folder itself is enough.
 2. Press **Install addon**. That copies the small `AnvilbookExport` addon into the game, so you
    do not have to download or move anything. See below if you would rather install it yourself.
 3. Start WoW, or log out to the character screen if it was already running, so the game picks up
    the new addon. Open each profession window for a few seconds, then type `/reload`.
-4. Scan the auction house with Auctionator, then type `/reload` again.
+4. In Settings choose your TSM region (`us`, `eu`, `tw`, or `kr`). Realm is already `pvp-horde`.
 
-Step 3 gives anvilbook your recipes and skill levels. Step 4 gives it prices. Repeat step 4
-whenever you want fresh prices; the app imports the file within 5 seconds of each `/reload`.
+Step 3 gives anvilbook your recipes, skill levels, bags, and available gold. TSM prices refresh in
+the background. If you also use Auctionator, its scans are imported within 5 seconds of each
+`/reload` and used according to your source settings.
 
 ### Installing the addon by hand
 
@@ -147,6 +150,11 @@ open_browser = true
 Data lives in `~/.local/share/anvilbook/` (Windows: `%APPDATA%\anvilbook\`): the price
 history database and a cached copy of the item database.
 
+If the configured port is occupied, anvilbook automatically opens the next free local port. TSM
+region, realm, refresh interval, source priority, AH cut, and fallback gold are on the web Settings
+page. See [TSM integration](docs/TSM_INTEGRATION.md) and
+[maintaining this fork](docs/MAINTAINING_FORK.md).
+
 ## Sharing (optional)
 
 Sharing is off. The app uploads nothing until you turn on a switch in the **Share** tab, and
@@ -168,8 +176,11 @@ your own, see [docs/server.md](docs/server.md).
 ## Known limits
 
 - Built for **WoW Forever beta, client 1.60.1**, with an **English** client.
-- Prices come from the lowest listing of each item, not the full price ladder, so a large
+- Realm prices use TSM's minimum buyout when present, otherwise its market value. These snapshots
+  are not a full price ladder, so a large
   buy costs more than the estimate.
+- TSM regional `soldPerDay` and `saleRate` are estimates, clearly labeled in the UI. TSM does not
+  publish local listing counts in this feed.
 - Disenchant yields start as estimates, and get replaced by your measured results.
 - On Forever, Auctionator loses its own price database on each game load. anvilbook imports
   each save before that happens, which is a good reason to keep it running.
@@ -216,10 +227,13 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 - Recipes: the WoW Forever client's own data tables, through [wago.tools](https://wago.tools)
 - Item data: [nexus-devs/wow-classic-items](https://github.com/nexus-devs/wow-classic-items) (MIT)
 - Charts: [uPlot](https://github.com/leeoniya/uPlot) (MIT)
-- Prices: the [Auctionator](https://www.curseforge.com/wow/addons/auctionator) addon
+- Automatic prices and regional sales estimates: [TradeSkillMaster public data](https://tradeskillmaster.com/public-data)
+- Optional local prices: the [Auctionator](https://www.curseforge.com/wow/addons/auctionator) addon
+- Integration reference: [Simsar Forever](https://github.com/berkecuhadar/simsar-forever) (MIT)
 
 anvilbook is not affiliated with Blizzard Entertainment.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. The original copyright and license remain in [LICENSE](LICENSE); dependencies and reference
+implementations are recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

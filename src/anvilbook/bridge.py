@@ -150,13 +150,14 @@ def build(store, items: dict[int, dict], exports: list[GameExport], share_error:
     settings = store.settings()
     scans = store.scans()[-HISTORY_SCANS:]
     per_scan = [store.prices(s['id']) for s in scans]
-    latest = per_scan[-1] if per_scan else {}
-    listed = set().union(*per_scan) if per_scan else set()
+    latest = store.effective_prices()
+    auction_listed = set().union(*per_scan) if per_scan else set()
+    listed = auction_listed | set(latest)
     from_game = recipe_items(exports)
     packed = {i: pack_item(items.get(i) or {}, from_game.get(i) or '') for i in sorted(listed | from_game.keys())}
 
     history = {}
-    for item_id in sorted(listed):
+    for item_id in sorted(auction_listed):
         points = [scan.get(item_id) for scan in per_scan]
         history[item_id] = ';'.join(f"{p['min_price']},{p['available']}" if p else '' for p in points)
 
@@ -164,10 +165,10 @@ def build(store, items: dict[int, dict], exports: list[GameExport], share_error:
     return {
         'version': FORMAT,
         'appVersion': __version__,
-        'realm': scans[-1]['realm'] if scans else settings['realm'],
+        'realm': scans[-1]['realm'] if scans else settings['tsm_realm'] or settings['realm'],
         'scans': [{'id': s['id'], 'time': _epoch(s['file_mtime']), 'items': s['items']} for s in scans],
         'items': packed,
-        'prices': ';'.join(f"{i}:{p['min_price']}:{p['available']}:{p['day_high']}"
+        'prices': ';'.join(f"{i}:{p['min_price']}:{'' if p.get('available') is None else p['available']}:{p['day_high']}"
                            for i, p in sorted(latest.items())),
         'vendor': ';'.join(f'{i}:{p}' for i, p in sorted(store.vendor_prices().items())),
         'history': history,

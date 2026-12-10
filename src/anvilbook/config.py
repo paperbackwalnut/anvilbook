@@ -3,6 +3,7 @@
 import logging
 import os
 import tomllib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,5 +60,7 @@ def write_config(path: Path | None = None, **values) -> None:
         elif isinstance(value, int):
             lines.append(f'{key} = {value}')
         else:
-            lines.append(f'{key} = "{str(value)}"')
+            # JSON string escaping is also valid TOML basic-string escaping and keeps
+            # Windows backslashes from becoming accidental \t, \n or hex escapes.
+            lines.append(f'{key} = {json.dumps(str(value))}')
     path.write_text('\n'.join(lines) + '\n')

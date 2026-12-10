@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from anvilbook.config import Config, load_config, write_config
 
 
@@ -10,14 +12,14 @@ def test_reads_values_from_the_file(tmp_path):
     path = tmp_path / 'config.toml'
     path.write_text('savedvariables_path = "/games/wow/Auctionator.lua"\nport = 9000\nopen_browser = false\n')
     config = load_config(path)
-    assert str(config.savedvariables_path) == '/games/wow/Auctionator.lua'
+    assert config.savedvariables_path == Path('/games/wow/Auctionator.lua')
     assert (config.port, config.open_browser) == (9000, False)
 
 
 def test_write_then_read_round_trip(tmp_path):
     path = tmp_path / 'nested' / 'config.toml'
     write_config(path, savedvariables_path='/games/wow/Auctionator.lua')
-    assert str(load_config(path).savedvariables_path) == '/games/wow/Auctionator.lua'
+    assert load_config(path).savedvariables_path == Path('/games/wow/Auctionator.lua')
     write_config(path, savedvariables_path=None)
     assert load_config(path).savedvariables_path is None
 

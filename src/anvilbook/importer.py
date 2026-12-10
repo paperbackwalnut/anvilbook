@@ -101,6 +101,22 @@ def parse_prices(raw: bytes) -> list[ItemPrice]:
     return out
 
 
+def parse_table_prices(data: dict) -> list[ItemPrice]:
+    """Parse Auctionator's temporarily deserialized Lua-table representation."""
+    out = []
+    for key, entry in data.items():
+        key = str(key)
+        if not (key.isdigit() and isinstance(entry, dict) and isinstance(entry.get('m'), (int, float))):
+            continue
+        highs, avail = _day_map(entry.get('h')), _day_map(entry.get('a'))
+        if not highs and not avail:
+            continue
+        day = max(highs.keys() | avail.keys())
+        price = int(entry['m'])
+        out.append(ItemPrice(int(key), price, avail.get(day, 0), highs.get(day, price), day))
+    return out
+
+
 def parse_vendor_prices(text: bytes) -> dict[int, int]:
     block = _block(text, VENDOR_START)
     return {int(k): int(v) for k, v in re.findall(rb'(?m)^\["(\d+)"\] = (\d+),', block)}
@@ -118,4 +134,20 @@ def read_snapshot(text: bytes, realm: str | None = None) -> Snapshot:
     if not block:
         raise DecodeError('AUCTIONATOR_PRICE_DATABASE not found')
     name = realm or _first_realm(block)
-    return Snapshot(name, parse_prices(_realm_literal(block, name)), parse_vendor_prices(text))
+    try:
+        prices = parse_prices(_realm_literal(block, name))
+    except DecodeError as e:
+        if 'Lua table' not in str(e):
+            raise
+        # luatable reuses this module's byte unescaper, so importing it at module
+        # load time would form a cycle.  The table path is uncommon and can load lazily.
+        from .luatable import LuaParseError, parse_savedvariables
+        try:
+            root = parse_savedvariables(text).get('AUCTIONATOR_PRICE_DATABASE')
+        except LuaParseError as parse_error:
+            raise DecodeError(f'Lua table decode failed: {parse_error}') from parse_error
+        data = root.get(name) if isinstance(root, dict) else None
+        if not isinstance(data, dict):
+            raise DecodeError(f'realm {name!r} is not a readable Lua table')
+        prices = parse_table_prices(data)
+    return Snapshot(name, prices, parse_vendor_prices(text))

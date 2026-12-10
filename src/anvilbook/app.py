@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import signal
+import socket
 import threading
 import time
 import webbrowser
@@ -15,7 +16,7 @@ from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, bridge, forever
+from . import __version__, bridge, forever, tsm
 from .config import config_path, load_config, write_config
 from .craft import Calculator, CraftSettings
 from .disenchant import effective_table, observed, parse_records
@@ -24,6 +25,7 @@ from .installer import install_addon, is_installed, target_dir
 from .items import load_items
 from .luatable import LuaParseError, parse_savedvariables
 from .plan import for_budget, plan_for
+from .opportunities import direct_disenchants, vendor_arbitrage
 from .push import PushClient, PushError
 from .recipes import GameExport, export_skills, load_export, load_exports, merge
 from .store import Store
@@ -50,6 +52,8 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
 
     def game_export() -> GameExport | None:
         settings = store.settings()
+        if not settings['export_path']:
+            return None
         path = Path(settings['export_path']).expanduser()
         try:
             return load_export(path, settings['character'])
@@ -58,7 +62,10 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
             return None
 
     def disenchant_records() -> list[dict]:
-        path = Path(store.settings()['export_path']).expanduser()
+        raw = store.settings()['export_path']
+        if not raw:
+            return []
+        path = Path(raw).expanduser()
         try:
             db = parse_savedvariables(path.read_bytes()).get('AnvilbookExportDB')
         except (FileNotFoundError, LuaParseError):
@@ -74,6 +81,18 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
             await asyncio.to_thread(sync_game_safely)
             await asyncio.sleep(POLL_SECONDS)
 
+    async def tsm_loop() -> None:
+        while True:
+            settings = store.settings()
+            region = str(settings['tsm_region'] or '').strip()
+            if region:
+                try:
+                    await asyncio.to_thread(tsm.refresh, store, region, settings['tsm_realm'],
+                                            float(settings['tsm_timeout_seconds']))
+                except Exception:
+                    log.exception('TSM refresh failed')
+            await asyncio.sleep(max(60, int(settings['tsm_check_minutes']) * 60))
+
     def seed_savedvariables() -> None:
         """Take the path from the config file. Searching the disk needs a person to ask."""
         if store.settings()['savedvariables_path']:
@@ -87,9 +106,9 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
     async def lifespan(_app: FastAPI):
         await asyncio.to_thread(items)
         await asyncio.to_thread(seed_savedvariables)
-        task = asyncio.create_task(watch_loop()) if watch else None
+        tasks = [asyncio.create_task(watch_loop()), asyncio.create_task(tsm_loop())] if watch else []
         yield
-        if task:
+        for task in tasks:
             task.cancel()
 
     app = FastAPI(title='anvilbook', lifespan=lifespan)
@@ -142,8 +161,8 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
     @app.post('/api/install-addon')
     def add_addon():
         path = Path(store.settings()['savedvariables_path'] or '')
-        if not path.is_file():
-            raise HTTPException(400, 'Choose your World of Warcraft folder first')
+        if not path.parent.is_dir():
+            raise HTTPException(400, 'Choose your World of Warcraft SavedVariables folder first')
         try:
             installed = install_addon(path)
         except (FileExistsError, OSError) as e:
@@ -165,7 +184,19 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
         exp = game_export()
         summary = exp and {'character': exp.character, 'updated': exp.updated, 'professions': export_skills(exp)}
         return {**importer.status, 'scans': len(store.scans()), 'export': summary,
+                'pricing': store.tsm_status(), 'price_items': len(store.effective_prices()),
                 'pinned': store.settings()['character'], 'version': __version__}
+
+    @app.post('/api/tsm/refresh')
+    def refresh_tsm():
+        settings = store.settings()
+        if not settings['tsm_region']:
+            raise HTTPException(400, 'Choose a TSM region (us, eu, tw or kr) in Settings first')
+        reports = tsm.refresh(store, settings['tsm_region'], settings['tsm_realm'],
+                              float(settings['tsm_timeout_seconds']))
+        if not any(r['ok'] for r in reports):
+            raise HTTPException(502, '; '.join(r.get('error', 'TSM update failed') for r in reports))
+        return {'reports': reports, 'pricing': store.tsm_status()}
 
     @app.post('/api/import')
     def do_import():
@@ -177,21 +208,25 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
 
     @app.get('/api/characters')
     def characters():
-        path = Path(store.settings()['export_path']).expanduser()
+        raw = store.settings()['export_path']
+        if not raw:
+            return []
+        path = Path(raw).expanduser()
         try:
             found = load_exports(path)
         except LuaParseError as e:
             log.warning('recipe export unreadable: %s', e)
             return []
-        return [{'character': e.character, 'updated': e.updated, 'professions': export_skills(e),
+        return [{'character': e.character, 'updated': e.updated, 'gold': e.gold,
+                 'professions': export_skills(e),
                  'maxRanks': {p: int(d.get('maxRank') or 0) for p, d in e.professions.items()}} for e in found]
 
     def calculator(everything: bool = False) -> tuple[Calculator | None, GameExport | None]:
         """everything: every recipe of every profession, as if the character had them all at full
         skill, to show what is worth investing in."""
-        scan_id = store.latest_scan_id()
         exp = game_export()
-        if scan_id is None:
+        prices = store.effective_prices()
+        if not prices:
             return None, exp
         stored = store.settings()
         settings = CraftSettings.from_dict(stored)
@@ -206,20 +241,39 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
             settings.skills = {r['category']: ANY_SKILL for item in known.values() for r in item.get('createdBy') or []}
         settings.disenchant_table = effective_table(settings.disenchant_table, disenchant_records(),
                                                     int(stored['min_disenchant_samples']))
-        return Calculator(known, store.prices(scan_id), store.vendor_prices(), settings), exp
+        return Calculator(known, prices, store.vendor_prices(), settings), exp
 
     @app.get('/api/crafts')
-    def crafts(show_all: bool = Query(False, alias='all'), view: str = 'learned'):
+    def crafts(show_all: bool = Query(False, alias='all'), view: str = 'learned', affordable: bool = False):
         calc, exp = calculator(view == 'any')
         if not calc:
             return []
         rows = calc.rows(show_all)
+        if affordable:
+            gold = (exp.gold if exp else 0) or int(store.settings()['available_gold'])
+            if gold:
+                rows = [r for r in rows if r.capital_required is None or r.capital_required <= gold]
         if view == 'any' and exp:
             recorded = {(p, int(i)) for p, data in exp.professions.items() for i in data.get('recipes') or {}}
             for r in rows:
                 r.learned = (r.profession, r.item_id) in recorded
         name = lambda item_id: (calc.items.get(item_id) or {}).get('name') if item_id else None
         return [{**asdict(r), 'pattern_name': name(r.pattern)} for r in rows]
+
+    @app.get('/api/opportunities')
+    def opportunities(kind: str = 'all', affordable: bool = False):
+        calc, exp = calculator()
+        if calc is None:
+            return []
+        gold = ((exp.gold if exp else 0) or int(store.settings()['available_gold'])) if affordable else 0
+        rows = []
+        if kind in ('all', 'buy_disenchant'):
+            rows.extend(direct_disenchants(calc, gold))
+        if kind in ('all', 'buy_vendor'):
+            rows.extend(vendor_arbitrage(calc.items, calc.prices, gold))
+        if kind not in ('all', 'buy_disenchant', 'buy_vendor'):
+            raise HTTPException(400, 'kind must be all, buy_disenchant or buy_vendor')
+        return sorted(rows, key=lambda r: (-r['profit'], r['item_id']))
 
     @app.get('/api/plan')
     def plan(item_id: int, budget: int, count: int | None = None, use_bags: bool = True, view: str = 'learned'):
@@ -283,9 +337,16 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
     @app.put('/api/settings')
     def put_settings(values: dict = Body(...)):
         try:
-            CraftSettings.from_dict({**store.settings(), **values})
+            merged = {**store.settings(), **values}
+            CraftSettings.from_dict(merged)
+            if merged['tsm_region']:
+                tsm.urls(str(merged['tsm_region']), str(merged['tsm_realm']))
+            if merged['pricing_primary'] not in ('tsm', 'auctionator'):
+                raise ValueError('pricing_primary must be tsm or auctionator')
+            if int(merged['tsm_check_minutes']) < 1:
+                raise ValueError('tsm_check_minutes must be at least 1')
             return store.save_settings(values)
-        except (KeyError, ValueError, TypeError, AttributeError) as e:
+        except (KeyError, ValueError, TypeError, AttributeError, tsm.TsmError) as e:
             raise HTTPException(400, str(e))
 
     def push_scan(scan_id: int) -> None:
@@ -446,7 +507,8 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
         folder = target_dir(Path(settings['savedvariables_path']))
         if not is_installed(Path(settings['savedvariables_path'])):
             return
-        key = (store.latest_scan_id(), json.dumps(store.settings(), sort_keys=True), exported,
+        key = (store.latest_scan_id(), json.dumps(store.tsm_status(), sort_keys=True),
+               json.dumps(store.settings(), sort_keys=True), exported,
                importer.status['push_error'], str(folder))
         # The install button copies the empty data file back over a written one.
         if key == bridge_state['key'] and mtime(folder / bridge.FILE_NAME) == bridge_state['written']:
@@ -484,9 +546,25 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
 def run() -> None:
     logging.basicConfig(level=logging.INFO, format='%(message)s')
     config = load_config()
-    port = int(os.environ.get('ANVILBOOK_PORT') or config.port)
+    requested = int(os.environ.get('ANVILBOOK_PORT') or config.port)
+    port = available_port(config.host, requested)
     url = f'http://{config.host}:{port}/'
     if config.open_browser and os.environ.get('ANVILBOOK_NO_BROWSER') != '1':
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     print(f'anvilbook is running. Open {url} in your browser. Press Ctrl+C to stop.')
     uvicorn.run(create_app(config.data_dir), host=config.host, port=port, log_level='warning')
+
+
+def available_port(host: str, requested: int, attempts: int = 100) -> int:
+    """Use the configured port when free, otherwise the next available local port."""
+    if not 0 <= requested <= 65535:
+        raise ValueError('port must be between 0 and 65535')
+    candidates = [0] if requested == 0 else range(requested, min(65536, requested + attempts))
+    for port in candidates:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind((host, port))
+            except OSError:
+                continue
+            return int(sock.getsockname()[1])
+    raise OSError(f'no free port found from {requested} through {min(65535, requested + attempts - 1)}')

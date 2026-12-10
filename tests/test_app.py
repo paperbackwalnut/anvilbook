@@ -1,9 +1,11 @@
 import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from anvilbook.app import create_app
+from anvilbook.config import write_config
 from anvilbook.push import PushError
 from lua_fixture import entry, savedvariables
 
@@ -65,6 +67,15 @@ def test_nothing_is_searched_until_asked(tmp_path, monkeypatch):
         assert client.get('/api/settings').json()['savedvariables_path'] == ''
 
 
+def test_tsm_only_startup_does_not_treat_empty_paths_as_current_directory(tmp_path, monkeypatch):
+    data = setup_env(tmp_path, monkeypatch)
+    with TestClient(create_app(data, watch=False)) as client:
+        status = client.get('/api/status')
+        assert status.status_code == 200
+        assert status.json()['path'] is None
+        assert client.get('/api/characters').json() == []
+
+
 def test_choosing_a_folder_configures_the_app(tmp_path, monkeypatch):
     data = setup_env(tmp_path, monkeypatch)
     first, second = game_install(tmp_path, '1#1'), game_install(tmp_path, '2#1')
@@ -80,7 +91,7 @@ def test_choosing_a_folder_configures_the_app(tmp_path, monkeypatch):
         assert client.get('/api/status').json()['found'] is True
 
         installed = client.post('/api/install-addon').json()
-        assert installed['installed'].endswith('AddOns/AnvilbookExport')
+        assert Path(installed['installed']).parts[-2:] == ('AddOns', 'AnvilbookExport')
         after = {i['path']: i['addon_installed'] for i in client.post('/api/setup/scan').json()['installs']}
         assert after == {str(first): False, str(second): True}
 
@@ -108,7 +119,7 @@ def test_setup_accepts_the_folder_and_warns_about_addon_code(tmp_path, monkeypat
 def test_a_configured_path_is_reused_without_searching(tmp_path, monkeypatch):
     data = setup_env(tmp_path, monkeypatch)
     sv = game_install(tmp_path)
-    (tmp_path / 'config.toml').write_text(f'savedvariables_path = "{sv}"\n')
+    write_config(tmp_path / 'config.toml', savedvariables_path=sv)
     monkeypatch.setattr('anvilbook.app.search_roots', lambda: pytest.fail('should not search'))
 
     with TestClient(create_app(data, watch=False)) as client:

@@ -13,6 +13,7 @@ class GameExport:
     updated: int
     professions: dict[str, dict]
     bags: dict[int, int] = field(default_factory=dict)
+    gold: int = 0
 
 
 def _array(t) -> list:
@@ -33,7 +34,7 @@ def load_exports(path: Path) -> list[GameExport]:
         bags = {int(i): int(n) for i, n in (char.get('bags') or {}).items()}
         # Bag updates happen while playing, so they are the better "last seen" signal.
         seen = max(int(char.get('updated') or 0), int(char.get('bagsUpdated') or 0))
-        out.append(GameExport(str(name), seen, professions, bags))
+        out.append(GameExport(str(name), seen, professions, bags, int(char.get('gold') or 0)))
     return sorted(out, key=lambda e: -e.updated)
 
 

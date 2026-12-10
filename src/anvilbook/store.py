@@ -31,6 +31,15 @@ DEFAULT_SETTINGS = {
     # Unix time of each key's last change: the game edits settings too, and the newer change wins.
     'changed_at': {},
     'game_push_handled': 0,
+    # TSM is the primary source once a region is selected.  Region is deliberately
+    # empty by default: US and EU both publish pvp-horde and guessing would mix markets.
+    'tsm_region': '',
+    'tsm_realm': 'pvp-horde',
+    'tsm_check_minutes': 30,
+    'tsm_timeout_seconds': 60,
+    'pricing_primary': 'tsm',
+    'auctionator_fallback': True,
+    'available_gold': 0,
 }
 
 SCHEMA = '''
@@ -53,6 +62,42 @@ CREATE TABLE IF NOT EXISTS prices (
 );
 CREATE TABLE IF NOT EXISTS vendor_prices (item_id INTEGER PRIMARY KEY, price INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tsm_realm (
+    item_id INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    market_value INTEGER,
+    min_buyout INTEGER,
+    recent INTEGER,
+    historical INTEGER,
+    PRIMARY KEY (item_id, updated_at)
+);
+CREATE TABLE IF NOT EXISTS tsm_region (
+    item_id INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    market_value INTEGER,
+    historical INTEGER,
+    avg_sale_price INTEGER,
+    sale_rate REAL,
+    sold_per_day REAL,
+    PRIMARY KEY (item_id, updated_at)
+);
+CREATE TABLE IF NOT EXISTS tsm_state (
+    kind TEXT PRIMARY KEY,
+    updated_at INTEGER,
+    etag TEXT,
+    url TEXT,
+    checked_at INTEGER NOT NULL,
+    error TEXT
+);
+CREATE TABLE IF NOT EXISTS tsm_fetches (
+    id INTEGER PRIMARY KEY,
+    checked_at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    report TEXT NOT NULL
+);
 '''
 
 # Auctionator keeps the last price of items that are no longer listed, so only rows
@@ -113,7 +158,86 @@ class Store:
         return {r['item_id']: dict(r) for r in rows}
 
     def item_ids(self) -> set[int]:
-        return {r['item_id'] for r in self._query('SELECT DISTINCT item_id FROM prices')}
+        rows = self._query('''SELECT item_id FROM prices UNION SELECT item_id FROM tsm_realm
+                              UNION SELECT item_id FROM tsm_region''')
+        return {r['item_id'] for r in rows}
+
+    def tsm_state(self, kind: str) -> dict:
+        rows = self._query('SELECT * FROM tsm_state WHERE kind = ?', (kind,))
+        return dict(rows[0]) if rows else {}
+
+    def add_tsm_snapshot(self, kind: str, rows: list[tuple], updated_at: int,
+                         etag: str | None, url: str) -> int:
+        if kind not in ('realm', 'region'):
+            raise ValueError(f'unknown TSM kind: {kind}')
+        table = f'tsm_{kind}'
+        placeholders = ','.join('?' * len(rows[0]))
+        with self._lock, self._db:
+            before = self._db.total_changes
+            self._db.executemany(f'INSERT OR IGNORE INTO {table} VALUES ({placeholders})', rows)
+            inserted = self._db.total_changes - before
+            self._db.execute('''INSERT INTO tsm_state(kind, updated_at, etag, url, checked_at, error)
+                                VALUES (?, ?, ?, ?, ?, NULL)
+                                ON CONFLICT(kind) DO UPDATE SET updated_at=excluded.updated_at,
+                                etag=COALESCE(excluded.etag, tsm_state.etag), url=excluded.url,
+                                checked_at=excluded.checked_at, error=NULL''',
+                             (kind, updated_at, etag, url, int(time.time())))
+        return inserted
+
+    def log_tsm_fetch(self, report: dict) -> None:
+        now = int(time.time())
+        kind = str(report.get('kind') or 'unknown')
+        error = report.get('error')
+        with self._lock, self._db:
+            self._db.execute('INSERT INTO tsm_fetches(checked_at, kind, ok, report) VALUES (?, ?, ?, ?)',
+                             (now, kind, bool(report.get('ok')), json.dumps(report)))
+            if error:
+                self._db.execute('''INSERT INTO tsm_state(kind, checked_at, error)
+                                    VALUES (?, ?, ?) ON CONFLICT(kind) DO UPDATE SET
+                                    checked_at=excluded.checked_at, error=excluded.error''',
+                                 (kind, now, str(error)))
+
+    def tsm_status(self) -> dict[str, dict]:
+        return {r['kind']: dict(r) for r in self._query('SELECT * FROM tsm_state ORDER BY kind')}
+
+    def tsm_prices(self) -> dict[int, dict]:
+        """Latest realm price joined with latest regional demand metrics."""
+        rows = self._query('''
+            WITH latest_realm AS (SELECT MAX(updated_at) AS stamp FROM tsm_realm),
+                 latest_region AS (SELECT MAX(updated_at) AS stamp FROM tsm_region)
+            SELECT rr.item_id, rr.name, rr.updated_at, rr.market_value, rr.min_buyout,
+                   rr.recent, rr.historical, rg.avg_sale_price, rg.sale_rate, rg.sold_per_day,
+                   rg.updated_at AS region_updated_at
+            FROM tsm_realm rr LEFT JOIN tsm_region rg ON rg.item_id = rr.item_id
+                 AND rg.updated_at = (SELECT stamp FROM latest_region)
+            WHERE rr.updated_at = (SELECT stamp FROM latest_realm)
+        ''')
+        out = {}
+        for r in rows:
+            price = r['min_buyout'] or r['market_value']
+            if not price:
+                continue
+            out[r['item_id']] = {
+                'item_id': r['item_id'], 'min_price': price, 'available': None,
+                'day_high': r['market_value'] or price, 'source': 'tsm_realm',
+                'updated_at': r['updated_at'], 'market_value': r['market_value'],
+                'min_buyout': r['min_buyout'], 'recent': r['recent'],
+                'historical': r['historical'], 'avg_sale_price': r['avg_sale_price'],
+                'sale_rate': r['sale_rate'], 'sold_per_day': r['sold_per_day'],
+                'region_updated_at': r['region_updated_at'], 'name': r['name'],
+            }
+        return out
+
+    def effective_prices(self) -> dict[int, dict]:
+        settings = self.settings()
+        scan_id = self.latest_scan_id()
+        auctionator = self.prices(scan_id) if scan_id else {}
+        for row in auctionator.values():
+            row.update(source='auctionator')
+        tsm = self.tsm_prices()
+        if settings['pricing_primary'] == 'auctionator':
+            return {**tsm, **auctionator} if settings['auctionator_fallback'] else auctionator
+        return {**auctionator, **tsm} if settings['auctionator_fallback'] else tsm
 
     def vendor_prices(self) -> dict[int, int]:
         return {r['item_id']: r['price'] for r in self._query('SELECT item_id, price FROM vendor_prices')}

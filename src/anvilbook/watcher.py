@@ -25,6 +25,9 @@ class Importer:
 
     def run(self, force: bool = False) -> int | None:
         s = self.store.settings()
+        if not s['savedvariables_path']:
+            self.status.update(path=None, found=False, last_error=None)
+            return None
         path = Path(s['savedvariables_path']).expanduser()
         self.status['path'] = str(path)
         try:

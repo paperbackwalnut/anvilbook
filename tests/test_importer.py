@@ -64,9 +64,18 @@ def test_empty_database_has_no_prices():
     assert read_snapshot(savedvariables({'version': 2})).prices == []
 
 
-def test_table_form_is_rejected():
-    with pytest.raises(DecodeError, match='Lua table'):
-        read_snapshot(savedvariables(None, as_table=True))
+def test_table_form_is_supported():
+    text = b'''AUCTIONATOR_PRICE_DATABASE = {
+["__dbversion"] = 8,
+["ClassicBetaPvP"] = {
+["version"] = 2,
+["2318"] = {["m"] = 50, ["h"] = {["2506"] = 55}, ["a"] = {["2506"] = 7}},
+},
+}
+AUCTIONATOR_VENDOR_PRICE_CACHE = {}
+'''
+    snap = read_snapshot(text)
+    assert snap.prices == [ItemPrice(2318, 50, 7, 55, 2506)]
 
 
 def test_unknown_realm_is_rejected():

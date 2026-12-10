@@ -89,13 +89,12 @@ input[type=text] { width:100%; max-width:40rem; }
 <div id="setup" hidden>
   <div class="card">
     <h2>Set up anvilbook</h2>
-    <p>anvilbook reads the auction prices that the Auctionator addon saves, and the recipes your characters know.
-       Nothing leaves your computer.</p>
+    <p>anvilbook downloads public WoW Forever prices from TSM and reads the recipes your characters know.
+       Auctionator scans are optional secondary pricing data. Nothing leaves your computer.</p>
     <p>Point it at your game folder. You can paste the path, or let anvilbook look through the usual
-       install folders on this computer.</p>
+       install folders on this computer. Auctionator.lua may be absent; the SavedVariables folder is enough.</p>
     <p class="note">The file lives in <code>World of Warcraft\_classic_beta_\WTF\Account\&lt;your id&gt;\SavedVariables</code>,
-       not in the AddOns folder. It appears after Auctionator saves for the first time, so if it is missing,
-       log in and type <code>/reload</code>. You can also give the <code>SavedVariables</code> folder itself.</p>
+       not in the AddOns folder. You can give the <code>SavedVariables</code> folder itself.</p>
     <label>Path to <code>Auctionator.lua</code>
       <input id="setup-path" type="text" placeholder="…\WTF\Account\12345#1\SavedVariables\Auctionator.lua">
     </label>
@@ -109,6 +108,7 @@ input[type=text] { width:100%; max-width:40rem; }
   <h1><img src="logo.svg" alt="" width="22" height="22"> anvilbook <small id="version"></small></h1>
   <nav>
     <button data-tab="crafts" class="active">Crafts</button>
+    <button data-tab="opportunities">Arbitrage</button>
     <button data-tab="plan">Plan</button>
     <button data-tab="history">History</button>
     <button data-tab="sellthrough">Sell-through</button>
@@ -128,6 +128,7 @@ input[type=text] { width:100%; max-width:40rem; }
     <label><input type="radio" name="learned" value="learned" checked> Learned</label>
     <label title="Recipes your skill lets you learn now"><input type="radio" name="learned" value="unlearned"> Unlearned</label>
     <label title="Every recipe of every profession, to see what is worth investing in"><input type="radio" name="learned" value="any"> Any</label>
+    <label title="Limit rows to the selected character's recorded gold"><input type="checkbox" id="affordable"> Affordable</label>
   </div>
 </header>
 <main>
@@ -144,6 +145,10 @@ input[type=text] { width:100%; max-width:40rem; }
       <button>Plan it</button>
     </form>
     <div id="plan-result"></div>
+  </section>
+  <section id="opportunities">
+    <p class="note">Direct purchase opportunities. Disenchant rows are expected values; vendor prices come from Forever item data.</p>
+    <div class="wrap"><table id="opportunities-table"></table></div>
   </section>
   <section id="history">
     <input id="search" type="text" placeholder="Search an item" autocomplete="off">
@@ -266,7 +271,17 @@ const craftCols = [
   {key: 'per_cast', label: 'Per cast', fmt: money},
   {key: 'per_hour', label: 'Per hour', fmt: money},
   {key: 'listed', label: 'Listed'},
+  {key: 'sold_per_day', label: 'Est. sold/day', fmt: v => v == null ? '' : v.toFixed(2)},
+  {key: 'price_source', label: 'Price source'},
+  {key: 'price_updated_at', label: 'Price age', fmt: v => v ? age(v) : ''},
 ];
+
+function age(stamp) {
+  const seconds = Math.max(0, Date.now() / 1000 - stamp);
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+  if (seconds < 86400) return `${(seconds / 3600).toFixed(1)}h`;
+  return `${(seconds / 86400).toFixed(1)}d`;
+}
 
 function learnText(r) {
   if (r.learned) return '';
@@ -312,11 +327,29 @@ function showCrafts() {
 }
 
 async function loadCrafts() {
-  crafts = await api(`/api/crafts?all=${showAll}&view=${view === 'any' ? 'any' : 'learned'}`);
+  crafts = await api(`/api/crafts?all=${showAll}&view=${view === 'any' ? 'any' : 'learned'}&affordable=${$('#affordable').checked}`);
   showCrafts();
   showProfessions();
   showPlanItems();
 }
+
+async function loadOpportunities() {
+  const rows = await api(`/api/opportunities?affordable=${$('#affordable').checked}`);
+  renderTable($('#opportunities-table'), [
+    {key: 'name', label: 'Item'},
+    {key: 'kind', label: 'Action', fmt: v => v === 'buy_vendor' ? 'Buy → vendor' : 'Buy → disenchant'},
+    {key: 'cost', label: 'Capital', fmt: money},
+    {key: 'revenue', label: 'Expected return', fmt: money},
+    {key: 'profit', label: 'Profit', fmt: money},
+    {key: 'per_hour', label: 'Profit/hour', fmt: money},
+    {key: 'sold_per_day', label: 'Est. sold/day', fmt: v => v == null ? '' : v.toFixed(2)},
+    {key: 'price_source', label: 'Price source'},
+    {key: 'price_updated_at', label: 'Price age', fmt: v => v ? age(v) : ''},
+    {key: 'data_quality', label: 'Data quality'},
+  ], rows);
+}
+
+$('#affordable').onchange = () => { loadCrafts(); loadOpportunities(); };
 
 function parseGold(text) {
   const match = String(text).trim().match(/^(?:(\d+)g)?\s*(?:(\d+)s)?\s*(?:(\d+)c)?$/i);
@@ -525,6 +558,12 @@ async function loadSettings() {
   field('savedvariables_path', 'SavedVariables file', 'text');
   field('export_path', 'AnvilbookExport file (recipes from the game)', 'text');
   field('realm', 'Realm (empty = first realm in the file)', 'text');
+  field('tsm_region', 'TSM region: us, eu, tw or kr (required for automatic prices)', 'text');
+  field('tsm_realm', 'TSM realm slug', 'text');
+  field('tsm_check_minutes', 'TSM update interval (minutes)', 'number');
+  field('tsm_timeout_seconds', 'TSM request timeout (seconds)', 'number');
+  field('pricing_primary', 'Primary price source: tsm or auctionator', 'text');
+  field('available_gold', 'Fallback available gold in copper (character gold wins when recorded)', 'number');
   field('skills', 'Profession caps (JSON)', 'json');
   field('skill_overrides', 'Forever recipe levels, item id to skill (JSON)', 'json');
   field('disenchant_table', 'Disenchant yields, chance and average count (JSON)', 'json');
@@ -826,19 +865,23 @@ async function refreshStatus() {
     const el = $('#status');
     const missing = s.pinned && s.export && s.export.character !== s.pinned;
     const empty = s.export && !Object.keys(s.export.professions).length;
-    el.textContent = s.last_error
+    const scanError = s.price_items ? null : s.last_error;
+    const realmPrice = s.pricing && s.pricing.realm;
+    const freshness = realmPrice && realmPrice.updated_at ? `TSM ${age(realmPrice.updated_at)} old, ${s.price_items} items` : `${s.price_items} priced items`;
+    el.textContent = scanError
       || s.push_error
       || (s.bridge_error ? `The in-game addon data could not be written: ${s.bridge_error}` : '')
       || (missing ? `${s.pinned} has no recipes yet. Showing ${s.export.character}. Open a profession window on them, then /reload` : '')
       || (empty ? `${s.export.character} has no recipes yet. Open a profession window in game, then /reload` : '')
-      || `${s.scans} scans. Last import: ${s.last_import ? new Date(s.last_import).toLocaleString() : 'none since start'}`
+      || `${freshness}. ${s.scans} optional Auctionator scans. Last import: ${s.last_import ? new Date(s.last_import).toLocaleString() : 'none'}`
       + (s.export ? '' : '. No recipes yet: open a profession window in game, then /reload');
-    el.className = (s.last_error || s.push_error || s.bridge_error) ? 'error' : '';
-    const state = `${s.scans}:${s.pinned}:${s.export ? s.export.character + s.export.updated : ''}`;
+    el.className = (scanError || s.push_error || s.bridge_error) ? 'error' : '';
+    const state = `${s.scans}:${realmPrice ? realmPrice.updated_at : ''}:${s.pinned}:${s.export ? s.export.character + s.export.updated : ''}`;
     if (state !== lastScans) {
       lastScans = state;
       await loadCharacters(s.export && s.export.character, s.pinned);
       loadCrafts();
+      loadOpportunities();
       await loadScans();
       loadSellthrough();
     }
@@ -859,6 +902,7 @@ for (const b of document.querySelectorAll('nav button')) b.onclick = () => showT
 loadSetup();
 refreshStatus();
 loadSettings();
+loadOpportunities();
 loadShare().catch(() => {});
 setInterval(refreshStatus, 5000);
 </script>

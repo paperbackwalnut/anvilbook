@@ -3,6 +3,25 @@
 Each version of anvilbook ships the app and the `AnvilbookExport` addon together. "In game" lists
 what changed in the addon, for the CurseForge file notes. "App" lists the rest.
 
+## [0.9.0] - 2026-12-10
+
+### In game
+
+- Character exports now record current gold for affordability filters. Original SavedVariables
+  remain read-only; the addon writes only its own `AnvilbookExport.lua` file.
+- App-provided TSM prices work in the existing in-game calculator when Auctionator has no scan.
+
+### App
+
+- TSM Forever realm and region CSVs update automatically with ETag-aware local history caching.
+- Added source/freshness labels, regional estimated sale rate and sold/day, direct
+  purchase-to-disenchant, purchase-to-vendor, capital, affordability, and profit/hour views.
+- Auctionator is optional and both CBOR-string and Lua-table databases are accepted as secondary
+  pricing sources.
+- The configured web port falls forward to the next free local port when occupied.
+- Added strict TSM contract tests, Windows path fixes, architecture/update docs, and third-party
+  attribution.
+
 ## [0.8.1] - 2026-11-11
 
 ### In game
