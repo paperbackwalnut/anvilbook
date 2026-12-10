@@ -132,7 +132,7 @@ def refresh(store, region: str, realm: str, timeout: float = 60) -> list[dict]:
     for kind, url in urls(region, realm).items():
         report = {"kind": kind, "url": url, "ok": False}
         try:
-            cached = store.tsm_state(kind)
+            cached = store.tsm_state(url)
             response = download(url, timeout, cached.get("etag"))
             report["http"] = response.status
             if response.status == 304:

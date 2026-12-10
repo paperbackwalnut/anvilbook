@@ -28,6 +28,12 @@ DEFAULT_TABLE = [
      'weapon': [[GLIMMERING_SHARD, 1.0, 1]]},
 ]
 
+# Keep the existing level buckets for collecting Forever observations. The
+# upstream Classic estimates are not evidence of what Forever drops.
+FOREVER_SAMPLE_BUCKETS = [
+    {**row, 'armor': [], 'weapon': []} for row in DEFAULT_TABLE
+]
+
 
 QUALITY_NAMES = {2: 'Uncommon', 3: 'Rare', 4: 'Epic'}
 

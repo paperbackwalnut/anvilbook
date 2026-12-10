@@ -176,12 +176,12 @@ your own, see [docs/server.md](docs/server.md).
 ## Known limits
 
 - Built for **WoW Forever beta, client 1.60.1**, with an **English** client.
-- Realm prices use TSM's minimum buyout when present, otherwise its market value. These snapshots
-  are not a full price ladder, so a large
-  buy costs more than the estimate.
+- TSM pricing requires a minimum buyout. Large purchases may cost more than the lowest snapshot
+  price because TSM does not publish the price ladder.
 - TSM regional `soldPerDay` and `saleRate` are estimates, clearly labeled in the UI. TSM does not
   publish local listing counts in this feed.
-- Disenchant yields start as estimates, and get replaced by your measured results.
+- Disenchant values use your Forever observations after the sample threshold or a yield table
+  you supply. The default table defines sampling buckets without supplying yield amounts.
 - On Forever, Auctionator loses its own price database on each game load. anvilbook imports
   each save before that happens, which is a good reason to keep it running.
 

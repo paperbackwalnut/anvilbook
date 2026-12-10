@@ -23,6 +23,8 @@ what changed in the addon, for the CurseForge file notes. "App" lists the rest.
   attribution.
 - Saving the TSM region now downloads prices immediately; an unconfigured running app notices a
   newly selected region within ten seconds even if the page is closed during setup.
+- Cache and ETag state are isolated by market, and only a published minimum buyout is used for AH
+  purchase pricing. Disenchant valuation starts with measured Forever observations or a supplied table.
 
 ## [0.8.1] - 2026-11-11
 

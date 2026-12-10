@@ -102,6 +102,7 @@ input[type=text] { width:100%; max-width:40rem; }
     <div id="setup-installs"></div>
     <p id="setup-error" class="error" hidden></p>
     <button id="setup-save">Use this folder</button>
+    <button id="setup-skip" type="button">Continue without a game folder</button>
   </div>
 </div>
 <header>
@@ -134,6 +135,7 @@ input[type=text] { width:100%; max-width:40rem; }
 <main>
   <section id="crafts" class="active">
     <p class="note">Best path by profit per cast. Click a row to see the cheapest path.</p>
+    <label><input type="checkbox" id="compare-recipes"> Only outputs with multiple recipes in this view</label>
     <div class="wrap"><table id="crafts-table"></table></div>
     <p id="empty" hidden></p>
   </section>
@@ -298,8 +300,13 @@ let view = 'learned';
 const inView = r => view === 'any' || r.learned === (view === 'learned');
 
 function showCrafts() {
-  const rows = crafts.filter(r => inView(r)
+  let rows = crafts.filter(r => inView(r)
                                   && (!professionFilter || r.profession === professionFilter));
+  if ($('#compare-recipes').checked) {
+    const counts = new Map();
+    for (const row of rows) counts.set(row.item_id, (counts.get(row.item_id) || 0) + 1);
+    rows = rows.filter(row => counts.get(row.item_id) > 1);
+  }
   const empty = $('#empty');
   empty.hidden = rows.length > 0;
   if (!rows.length) {
@@ -325,6 +332,8 @@ function showCrafts() {
     td.appendChild(go);
   });
 }
+
+$('#compare-recipes').onchange = showCrafts;
 
 async function loadCrafts() {
   crafts = await api(`/api/crafts?all=${showAll}&view=${view === 'any' ? 'any' : 'learned'}&affordable=${$('#affordable').checked}`);
@@ -681,7 +690,7 @@ let lastSetup = {installs: []};
 async function loadSetup() {
   const setup = await api('/api/setup');
   lastSetup = {...setup, installs: lastSetup.installs};
-  $('#setup').hidden = setup.configured;
+  $('#setup').hidden = setup.configured || sessionStorage.getItem('skip-game-setup') === 'yes';
   showInstalls();
   showAddonState(lastSetup);
   return setup;
@@ -753,6 +762,12 @@ function showAddonState(setup) {
   change.onclick = () => { $('#setup').hidden = false; };
   box.append(' ', change);
 }
+
+$('#setup-skip').onclick = () => {
+  sessionStorage.setItem('skip-game-setup', 'yes');
+  $('#setup').hidden = true;
+  showTab('settings');
+};
 
 $('#setup-save').onclick = async () => {
   const chosen = document.querySelector('#setup-installs input:checked');
@@ -872,7 +887,8 @@ async function refreshStatus() {
     const scanError = s.price_items ? null : s.last_error;
     const realmPrice = s.pricing && s.pricing.realm;
     const freshness = realmPrice && realmPrice.updated_at ? `TSM ${age(realmPrice.updated_at)} old, ${s.price_items} items` : `${s.price_items} priced items`;
-    el.textContent = scanError
+    el.textContent = (realmPrice && realmPrice.error ? `TSM refresh failed: ${realmPrice.error}. ${freshness}` : '')
+      || scanError
       || s.push_error
       || (s.bridge_error ? `The in-game addon data could not be written: ${s.bridge_error}` : '')
       || (missing ? `${s.pinned} has no recipes yet. Showing ${s.export.character}. Open a profession window on them, then /reload` : '')

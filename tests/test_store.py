@@ -67,11 +67,25 @@ def test_settings(store):
 
 
 def test_tsm_snapshots_join_realm_prices_to_region_demand(store):
+    from anvilbook.tsm import urls
+
+    us, eu = urls('us'), urls('eu')
+    store.save_settings({'tsm_region': 'us'})
     realm = [(2318, 1000, 'Light Leather', 120, 100, 110, 130)]
     region = [(2318, 900, 'Light Leather', 125, 128, 118, .42, 150.5)]
-    assert store.add_tsm_snapshot('realm', realm, 1000, 'r1', 'realm-url') == 1
-    assert store.add_tsm_snapshot('region', region, 900, 'g1', 'region-url') == 1
+    assert store.add_tsm_snapshot('realm', realm, 1000, 'r1', us['realm']) == 1
+    assert store.add_tsm_snapshot('region', region, 900, 'g1', us['region']) == 1
     row = store.tsm_prices()[2318]
     assert (row['min_price'], row['market_value'], row['sold_per_day'], row['available']) == (100, 120, 150.5, None)
-    store.save_settings({'tsm_region': 'us'})
     assert store.effective_prices()[2318]['source'] == 'tsm_realm'
+    store.save_settings({'tsm_region': 'eu'})
+    assert store.tsm_prices() == {}
+    store.add_tsm_snapshot('realm', [(2318, 1000, 'Light Leather', 200, 180, None, None),
+                                    (2319, 980, 'Medium Leather', 200, 190, None, None),
+                                    (2320, 980, 'Thread', 200, None, None, None)], 1000, 'eu1', eu['realm'])
+    assert store.tsm_prices()[2318]['min_price'] == 180
+    assert store.tsm_prices()[2318]['sold_per_day'] is None
+    assert store.tsm_prices()[2319]['min_price'] == 190
+    assert 2320 not in store.tsm_prices()
+    store.save_settings({'tsm_region': 'us'})
+    assert store.tsm_prices()[2318]['min_price'] == 100

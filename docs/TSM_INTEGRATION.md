@@ -22,7 +22,9 @@ files, so the Min listed filter is not applied to TSM rows. The UI shows source 
 ## Refresh and cache
 
 The app checks both files at startup and every `tsm_check_minutes` (30 by default). ETags are sent
-with later requests. Every distinct snapshot is retained in SQLite; duplicate rows are ignored.
+with later requests for the same URL. Snapshots are keyed by source URL and timestamp in SQLite.
+Changing regions switches to the matching cache. Older unscoped tables are left on disk and the
+app downloads fresh data into the scoped cache.
 Failures leave the last good cache intact and are visible in status. Set `tsm_region` in Settings;
 it intentionally has no default because US and EU are different markets.
 
@@ -36,10 +38,12 @@ The importer only reads the original file.
   auction's deposit is returned, so it is capital tied up rather than a realized fee and is not
   deducted from successful-sale profit.
 - Vendor exits do not deduct an AH fee.
-- Crafted and purchase-to-disenchant values are expected values from the Forever-specific yield
-  table. Measured personal yields replace estimates only after the configured sample threshold.
-- Vendor prices, recipes, item levels, and reagent quantities come from the bundled Forever data or
-  the live Forever client export. Generic Classic recipes are not substituted.
+- Crafted and purchase-to-disenchant values are expected values from measured Forever yields
+  after the configured sample threshold, or from a yield table you supply. Until then, the
+  corresponding sample bucket has no valuation.
+- Direct vendor opportunities use only bundled Forever vendor sell values. Forever client data
+  supplies the recipe catalog, and the addon records the character's known recipes. The item
+  catalog still uses upstream Classic metadata for some fields outside the Forever overlay.
 - Profit/hour uses configured cast time. It excludes travel, mailbox, posting, and search time and
   is therefore an estimate.
 

@@ -5,8 +5,9 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .disenchant import DEFAULT_TABLE
+from .disenchant import DEFAULT_TABLE, FOREVER_SAMPLE_BUCKETS
 from .importer import Snapshot
+from .tsm import urls
 
 DEFAULT_SETTINGS = {
     'savedvariables_path': '',
@@ -21,7 +22,7 @@ DEFAULT_SETTINGS = {
     'cast_seconds': 3,
     'ah_cut': 0.05,
     'assume_enchanter': False,
-    'disenchant_table': DEFAULT_TABLE,
+    'disenchant_table': FOREVER_SAMPLE_BUCKETS,
     'min_disenchant_samples': 20,
     'server_url': 'https://anvilbook.traagel.dev',
     'server_username': '',
@@ -62,7 +63,9 @@ CREATE TABLE IF NOT EXISTS prices (
 );
 CREATE TABLE IF NOT EXISTS vendor_prices (item_id INTEGER PRIMARY KEY, price INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS tsm_realm (
+CREATE TABLE IF NOT EXISTS tsm_realm_snapshots (
+    url TEXT NOT NULL,
+    snapshot_at INTEGER NOT NULL,
     item_id INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     name TEXT NOT NULL,
@@ -70,9 +73,11 @@ CREATE TABLE IF NOT EXISTS tsm_realm (
     min_buyout INTEGER,
     recent INTEGER,
     historical INTEGER,
-    PRIMARY KEY (item_id, updated_at)
+    PRIMARY KEY (url, snapshot_at, item_id)
 );
-CREATE TABLE IF NOT EXISTS tsm_region (
+CREATE TABLE IF NOT EXISTS tsm_region_snapshots (
+    url TEXT NOT NULL,
+    snapshot_at INTEGER NOT NULL,
     item_id INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     name TEXT NOT NULL,
@@ -81,13 +86,12 @@ CREATE TABLE IF NOT EXISTS tsm_region (
     avg_sale_price INTEGER,
     sale_rate REAL,
     sold_per_day REAL,
-    PRIMARY KEY (item_id, updated_at)
+    PRIMARY KEY (url, snapshot_at, item_id)
 );
-CREATE TABLE IF NOT EXISTS tsm_state (
-    kind TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS tsm_source_state (
+    url TEXT PRIMARY KEY,
     updated_at INTEGER,
     etag TEXT,
-    url TEXT,
     checked_at INTEGER NOT NULL,
     error TEXT
 );
@@ -158,30 +162,30 @@ class Store:
         return {r['item_id']: dict(r) for r in rows}
 
     def item_ids(self) -> set[int]:
-        rows = self._query('''SELECT item_id FROM prices UNION SELECT item_id FROM tsm_realm
-                              UNION SELECT item_id FROM tsm_region''')
-        return {r['item_id'] for r in rows}
+        return {r['item_id'] for r in self._query('SELECT DISTINCT item_id FROM prices')} | self.tsm_prices().keys()
 
-    def tsm_state(self, kind: str) -> dict:
-        rows = self._query('SELECT * FROM tsm_state WHERE kind = ?', (kind,))
+    def tsm_state(self, url: str) -> dict:
+        rows = self._query('SELECT * FROM tsm_source_state WHERE url = ?', (url,))
         return dict(rows[0]) if rows else {}
 
     def add_tsm_snapshot(self, kind: str, rows: list[tuple], updated_at: int,
                          etag: str | None, url: str) -> int:
         if kind not in ('realm', 'region'):
             raise ValueError(f'unknown TSM kind: {kind}')
-        table = f'tsm_{kind}'
-        placeholders = ','.join('?' * len(rows[0]))
+        table = f'tsm_{kind}_snapshots'
+        placeholders = ','.join('?' * (len(rows[0]) + 2))
         with self._lock, self._db:
             before = self._db.total_changes
-            self._db.executemany(f'INSERT OR IGNORE INTO {table} VALUES ({placeholders})', rows)
+            self._db.executemany(f'INSERT OR IGNORE INTO {table} VALUES ({placeholders})',
+                                 ((url, updated_at, *row) for row in rows))
             inserted = self._db.total_changes - before
-            self._db.execute('''INSERT INTO tsm_state(kind, updated_at, etag, url, checked_at, error)
-                                VALUES (?, ?, ?, ?, ?, NULL)
-                                ON CONFLICT(kind) DO UPDATE SET updated_at=excluded.updated_at,
-                                etag=COALESCE(excluded.etag, tsm_state.etag), url=excluded.url,
-                                checked_at=excluded.checked_at, error=NULL''',
-                             (kind, updated_at, etag, url, int(time.time())))
+            self._db.execute('''INSERT INTO tsm_source_state(url, updated_at, etag, checked_at, error)
+                                VALUES (?, ?, ?, ?, NULL)
+                                ON CONFLICT(url) DO UPDATE SET updated_at=excluded.updated_at,
+                                etag=excluded.etag, checked_at=excluded.checked_at, error=NULL
+                                WHERE excluded.updated_at >= tsm_source_state.updated_at
+                                   OR tsm_source_state.updated_at IS NULL''',
+                             (url, updated_at, etag, int(time.time())))
         return inserted
 
     def log_tsm_fetch(self, report: dict) -> None:
@@ -191,31 +195,39 @@ class Store:
         with self._lock, self._db:
             self._db.execute('INSERT INTO tsm_fetches(checked_at, kind, ok, report) VALUES (?, ?, ?, ?)',
                              (now, kind, bool(report.get('ok')), json.dumps(report)))
-            if error:
-                self._db.execute('''INSERT INTO tsm_state(kind, checked_at, error)
-                                    VALUES (?, ?, ?) ON CONFLICT(kind) DO UPDATE SET
+            if report.get('url'):
+                self._db.execute('''INSERT INTO tsm_source_state(url, checked_at, error)
+                                    VALUES (?, ?, ?) ON CONFLICT(url) DO UPDATE SET
                                     checked_at=excluded.checked_at, error=excluded.error''',
-                                 (kind, now, str(error)))
+                                 (report['url'], now, error))
 
     def tsm_status(self) -> dict[str, dict]:
-        return {r['kind']: dict(r) for r in self._query('SELECT * FROM tsm_state ORDER BY kind')}
+        return {kind: self.tsm_state(url) for kind, url in self.tsm_urls().items()}
+
+    def tsm_urls(self) -> dict[str, str]:
+        settings = self.settings()
+        return urls(settings['tsm_region'], settings['tsm_realm']) if settings['tsm_region'] else {}
 
     def tsm_prices(self) -> dict[int, dict]:
         """Latest realm price joined with latest regional demand metrics."""
+        sources = self.tsm_urls()
+        if not sources:
+            return {}
         rows = self._query('''
-            WITH latest_realm AS (SELECT MAX(updated_at) AS stamp FROM tsm_realm),
-                 latest_region AS (SELECT MAX(updated_at) AS stamp FROM tsm_region)
             SELECT rr.item_id, rr.name, rr.updated_at, rr.market_value, rr.min_buyout,
                    rr.recent, rr.historical, rg.avg_sale_price, rg.sale_rate, rg.sold_per_day,
                    rg.updated_at AS region_updated_at
-            FROM tsm_realm rr LEFT JOIN tsm_region rg ON rg.item_id = rr.item_id
-                 AND rg.updated_at = (SELECT stamp FROM latest_region)
-            WHERE rr.updated_at = (SELECT stamp FROM latest_realm)
-        ''')
+            FROM tsm_realm_snapshots rr
+            JOIN tsm_source_state rs ON rs.url = rr.url AND rs.updated_at = rr.snapshot_at
+            LEFT JOIN tsm_source_state gs ON gs.url = ?
+            LEFT JOIN tsm_region_snapshots rg ON rg.item_id = rr.item_id AND rg.url = gs.url
+                 AND rg.snapshot_at = gs.updated_at
+            WHERE rr.url = ?
+        ''', (sources['region'], sources['realm']))
         out = {}
         for r in rows:
-            price = r['min_buyout'] or r['market_value']
-            if not price:
+            price = r['min_buyout']
+            if price is None or price <= 0:
                 continue
             out[r['item_id']] = {
                 'item_id': r['item_id'], 'min_price': price, 'available': None,
@@ -267,6 +279,8 @@ class Store:
 
     def settings(self) -> dict:
         stored = {r['key']: json.loads(r['value']) for r in self._query('SELECT key, value FROM settings')}
+        if stored.get('disenchant_table') == DEFAULT_TABLE:
+            stored['disenchant_table'] = FOREVER_SAMPLE_BUCKETS
         return {**DEFAULT_SETTINGS, **stored}
 
     def save_settings(self, values: dict) -> dict:

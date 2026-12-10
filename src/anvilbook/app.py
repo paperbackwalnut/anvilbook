@@ -43,11 +43,18 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
     data_dir.mkdir(parents=True, exist_ok=True)
     store = Store(data_dir / 'anvilbook.db')
     importer = Importer(store)
+    tsm_lock = threading.Lock()
     cache: dict[str, dict[int, dict]] = {}
+    forever_data = forever.load()
 
     def items() -> dict[int, dict]:
         if 'items' not in cache:
-            cache['items'] = forever.apply(load_items(data_dir / 'items.json'), forever.load())
+            try:
+                supplemental = load_items(data_dir / 'items.json')
+            except (OSError, ValueError) as e:
+                log.warning('Supplemental item catalog unavailable, using bundled Forever data: %s', e)
+                supplemental = {}
+            cache['items'] = forever.apply(supplemental, forever_data)
         return cache['items']
 
     def game_export() -> GameExport | None:
@@ -81,14 +88,23 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
             await asyncio.to_thread(sync_game_safely)
             await asyncio.sleep(POLL_SECONDS)
 
+    def update_tsm(settings: dict, force: bool = False) -> list[dict]:
+        with tsm_lock:
+            if not force:
+                sources = tsm.urls(settings['tsm_region'], settings['tsm_realm'])
+                cutoff = time.time() - int(settings['tsm_check_minutes']) * 60
+                if all(store.tsm_state(url).get('checked_at', 0) >= cutoff for url in sources.values()):
+                    return []
+            return tsm.refresh(store, settings['tsm_region'], settings['tsm_realm'],
+                               float(settings['tsm_timeout_seconds']))
+
     async def tsm_loop() -> None:
         while True:
             settings = store.settings()
             region = str(settings['tsm_region'] or '').strip()
             if region:
                 try:
-                    await asyncio.to_thread(tsm.refresh, store, region, settings['tsm_realm'],
-                                            float(settings['tsm_timeout_seconds']))
+                    await asyncio.to_thread(update_tsm, settings)
                 except Exception:
                     log.exception('TSM refresh failed')
             # Before setup, recheck settings quickly so selecting a region does not
@@ -194,8 +210,7 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
         settings = store.settings()
         if not settings['tsm_region']:
             raise HTTPException(400, 'Choose a TSM region (us, eu, tw or kr) in Settings first')
-        reports = tsm.refresh(store, settings['tsm_region'], settings['tsm_realm'],
-                              float(settings['tsm_timeout_seconds']))
+        reports = update_tsm(settings, force=True)
         if not any(r['ok'] for r in reports):
             raise HTTPException(502, '; '.join(r.get('error', 'TSM update failed') for r in reports))
         return {'reports': reports, 'pricing': store.tsm_status()}
@@ -272,7 +287,7 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
         if kind in ('all', 'buy_disenchant'):
             rows.extend(direct_disenchants(calc, gold))
         if kind in ('all', 'buy_vendor'):
-            rows.extend(vendor_arbitrage(calc.items, calc.prices, gold))
+            rows.extend(vendor_arbitrage((forever_data or {}).get('items', {}), calc.prices, gold))
         if kind not in ('all', 'buy_disenchant', 'buy_vendor'):
             raise HTTPException(400, 'kind must be all, buy_disenchant or buy_vendor')
         return sorted(rows, key=lambda r: (-r['profit'], r['item_id']))
@@ -293,8 +308,9 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
     def search(q: str, limit: int = 20):
         q = q.lower()
         known = items()
-        hits = [{'item_id': i, 'name': known[i]['name'], 'icon': known[i]['icon']}
-                for i in store.item_ids() if i in known and q in known[i]['name'].lower()]
+        hits = [{'item_id': i, 'name': known[i]['name'], 'icon': known[i].get('icon')}
+                for i in store.item_ids() if i in known and known[i].get('name')
+                and q in known[i]['name'].lower()]
         return sorted(hits, key=lambda h: h['name'])[:limit]
 
     @app.get('/api/items/{item_id}/history')

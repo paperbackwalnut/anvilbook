@@ -7,10 +7,10 @@ The original project is the `upstream` remote. The GitHub fork should be `origin
 ```powershell
 git fetch upstream
 git switch main
-git merge --ff-only upstream/main
+git merge upstream/main
 git push origin main
 git switch feature/tsm-pricing-and-opportunities
-git rebase main
+git merge main
 ```
 
 If upstream changes `Store`, `Calculator`, the SavedVariables importer, `bridge.build`, or the

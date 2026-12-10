@@ -107,6 +107,7 @@ class Calculator:
         self.vendor = vendor
         self.s = settings
         self._memo: dict[tuple[int, int], list[Option]] = {}
+        self._sale_prices = {item_id: price['min_price'] for item_id, price in prices.items()}
 
     def skill(self, item_id: int, recipe: dict) -> int:
         if recipe.get('known'):
@@ -126,8 +127,7 @@ class Calculator:
     def disenchant_value(self, item: dict) -> float:
         if not self.s.disenchanter:
             return 0
-        prices = {i: p['min_price'] for i, p in self.prices.items()}
-        return expected_value(self.s.disenchant_table, prices, item.get('quality'),
+        return expected_value(self.s.disenchant_table, self._sale_prices, item.get('quality'),
                               item.get('itemLevel') or 0, item.get('class'), self.s.ah_cut)
 
     def options(self, item_id: int, depth: int = 0) -> list[Option]:
