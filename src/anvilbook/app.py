@@ -200,7 +200,9 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
     @app.get('/api/status')
     def status():
         exp = game_export()
-        summary = exp and {'character': exp.character, 'updated': exp.updated, 'professions': export_skills(exp)}
+        summary = exp and {'character': exp.character, 'updated': exp.updated, 'gold': exp.gold,
+                           'professions': export_skills(exp),
+                           'recipes': sum(len(p.get('recipes') or {}) for p in exp.professions.values())}
         return {**importer.status, 'scans': len(store.scans()), 'export': summary,
                 'pricing': store.tsm_status(), 'price_items': len(store.effective_prices()),
                 'pinned': store.settings()['character'], 'version': __version__}
@@ -261,11 +263,22 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
         return Calculator(known, prices, store.vendor_prices(), settings), exp
 
     @app.get('/api/crafts')
-    def crafts(show_all: bool = Query(False, alias='all'), view: str = 'learned', affordable: bool = False):
+    def crafts(show_all: bool = Query(False, alias='all'), view: str = 'learned', affordable: bool = False,
+               verified: bool = False):
         calc, exp = calculator(view == 'any')
-        if not calc:
+        if not calc or (verified and (not exp or view == 'any')):
             return []
         rows = calc.rows(show_all)
+        if verified:
+            recorded = {(p, int(i)) for p, data in exp.professions.items() for i in data.get('recipes') or {}}
+            rows = [
+                r for r in rows
+                if r.learned and (r.profession, r.item_id) in recorded
+                and r.exit == 'sell'
+                and (prices := calc.prices.get(r.item_id))
+                and (prices.get('min_price') or 0) * (1 - calc.s.ah_cut)
+                >= (calc.items[r.item_id].get('sellPrice') or 0)
+            ]
         if affordable:
             gold = (exp.gold if exp else 0) or int(store.settings()['available_gold'])
             if gold:
@@ -293,8 +306,14 @@ def create_app(data_dir: Path | None = None, watch: bool = True) -> FastAPI:
         return sorted(rows, key=lambda r: (-r['profit'], r['item_id']))
 
     @app.get('/api/plan')
-    def plan(item_id: int, budget: int, count: int | None = None, use_bags: bool = True, view: str = 'learned'):
+    def plan(item_id: int, budget: int, count: int | None = None, use_bags: bool = True, view: str = 'learned',
+             character: str | None = None):
         calc, exp = calculator(view == 'any')
+        if character is not None and (
+            view != 'learned' or not exp or exp.character != character
+            or not any(item_id in (p.get('recipes') or {}) for p in exp.professions.values())
+        ):
+            raise HTTPException(409, 'This recipe is no longer verified for the selected character')
         if calc is None:
             raise HTTPException(409, 'No price scan yet')
         owned = dict(exp.bags) if exp and use_bags else {}

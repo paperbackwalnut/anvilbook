@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>anvilbook</title>
 <link rel="icon" href="logo.svg">
+<link rel="stylesheet" href="dashboard.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.min.css">
 <script src="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js"></script>
 <style>
@@ -108,7 +109,9 @@ input[type=text] { width:100%; max-width:40rem; }
 <header>
   <h1><img src="logo.svg" alt="" width="22" height="22"> anvilbook <small id="version"></small></h1>
   <nav>
-    <button data-tab="crafts" class="active">Crafts</button>
+    <button data-tab="dashboard" class="active">Dashboard</button>
+    <button data-tab="next">Do next</button>
+    <button data-tab="crafts">Crafts</button>
     <button data-tab="opportunities">Arbitrage</button>
     <button data-tab="plan">Plan</button>
     <button data-tab="history">History</button>
@@ -133,7 +136,15 @@ input[type=text] { width:100%; max-width:40rem; }
   </div>
 </header>
 <main>
-  <section id="crafts" class="active">
+  <section id="dashboard" class="active" aria-labelledby="dashboard-title">
+    <h2 id="dashboard-title">Crafting dashboard</h2>
+    <div id="dashboard-content" aria-live="polite"><p class="note">Reading your prices and recipes…</p></div>
+  </section>
+  <section id="next" aria-labelledby="next-title">
+    <h2 id="next-title">Do next</h2>
+    <div id="next-content" aria-live="polite"><p class="note">Reading your prices and recipes…</p></div>
+  </section>
+  <section id="crafts">
     <p class="note">Best path by profit per cast. Click a row to see the cheapest path.</p>
     <label><input type="checkbox" id="compare-recipes"> Only outputs with multiple recipes in this view</label>
     <div class="wrap"><table id="crafts-table"></table></div>
@@ -209,6 +220,7 @@ input[type=text] { width:100%; max-width:40rem; }
     <form id="settings-form"></form>
   </section>
 </main>
+<script src="dashboard.js"></script>
 <script>
 const $ = s => document.querySelector(s);
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -877,9 +889,12 @@ $('#share-delete').onclick = async () => {
 };
 
 let lastScans = null;
+let boardStatus;
 async function refreshStatus() {
   try {
     const s = await api('/api/status');
+    boardStatus = s;
+    refreshDashboard(s);
     $('#version').textContent = s.version ? 'v' + s.version : '';
     const el = $('#status');
     const missing = s.pinned && s.export && s.export.character !== s.pinned;
@@ -908,6 +923,7 @@ async function refreshStatus() {
   } catch (err) {
     $('#status').textContent = 'Server not reachable';
     $('#status').className = 'error';
+    dashboardOffline();
   }
 }
 
@@ -916,10 +932,14 @@ function showTab(name) {
   document.querySelectorAll('nav button, section').forEach(e => e.classList.remove('active'));
   document.querySelector(`nav button[data-tab="${name}"]`).classList.add('active');
   $('#' + name).classList.add('active');
+  const guided = name === 'dashboard' || name === 'next';
+  $('#who').classList.toggle('guided', guided);
+  if (guided && boardStatus) refreshDashboard(boardStatus);
 }
 for (const b of document.querySelectorAll('nav button')) b.onclick = () => showTab(b.dataset.tab);
 
 loadSetup();
+showTab('dashboard');
 refreshStatus();
 loadSettings();
 loadOpportunities();
